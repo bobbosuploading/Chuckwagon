@@ -1,9 +1,11 @@
 name: Collect H-E-B deals
 
-# H-E-B's weekly ad runs Wednesday to Tuesday. Load it Wednesday and Friday mornings.
+# H-E-B's weekly ad usually runs Wednesday to Tuesday, but holiday weeks move the start day,
+# and GitHub often starts scheduled runs hours late. So check every 4 hours, every day:
+# a check where every area still has the saved ad stops after one small request per area.
 on:
   schedule:
-    - cron: "15 12 * * 3,5"
+    - cron: "15 */4 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -40,5 +42,6 @@ jobs:
           HOME_ZIP: "77437"
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AREA_ZIPS: ${{ github.event_name == 'workflow_dispatch' && inputs.area_zips || '' }}
+          ONLY_IF_NEW: ${{ github.event_name == 'schedule' && '1' || '0' }}
           DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '0' }}
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
