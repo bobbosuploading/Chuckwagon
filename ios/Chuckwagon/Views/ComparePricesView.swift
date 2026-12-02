@@ -26,6 +26,8 @@ struct ComparePricesView: View {
     @State private var busyStore: String?
     @State private var alert: (title: String, body: String)?
 
+    /// The "Skip for now" choice: left out of totals and sending, and left alone on the list.
+    static let skip = "skip"
     static let maxStores = 5
     static let maxItems = 40
 
@@ -149,7 +151,7 @@ struct ComparePricesView: View {
         } header: {
             Text("Pick where to buy")
         } footer: {
-            Text("The cheapest price is picked to start. Tap another store to buy it there instead.")
+            Text("The cheapest price is picked to start. Tap another store to buy it there instead, or \"Skip for now\" to leave it out.")
         }
 
         sendSection(result)
@@ -199,6 +201,8 @@ struct ComparePricesView: View {
             }
             optionRow(picked: choice[item.id] == AmazonLinks.choice, title: "Amazon", detail: "Price shown on Amazon",
                       amount: nil, cheapest: false) { choice[item.id] = AmazonLinks.choice }
+            optionRow(picked: choice[item.id] == Self.skip, title: "Skip for now", detail: "Stays on your list",
+                      amount: nil, cheapest: false) { choice[item.id] = Self.skip }
         }
         .padding(.vertical, 4)
     }
@@ -333,6 +337,11 @@ struct ComparePricesView: View {
             let result = try await SendToCart.addToKrogerCart(items: listItems, locationId: locationId)
             var body = "Added \(result.added.count) item\(result.added.count == 1 ? "" : "s") to your Kroger cart for pickup. Open the Kroger app to check out."
             if !result.notFound.isEmpty { body += "\n\nCouldn't find: \(result.notFound.joined(separator: ", "))." }
+            // What went into the cart moves to "In the cart" on the list; everything else stays put.
+            for (pick, sent) in zip(items, listItems) where result.added.contains(sent.item) {
+                list.setChecked(pick.item, true)
+            }
+            if !result.added.isEmpty { body += "\n\nThose items moved to \"In the cart\" on your shopping list." }
             alert = (result.added.isEmpty ? "Nothing added" : "In your cart", body)
         } catch SendToCart.CartError.notConnected {
             do {
@@ -350,7 +359,7 @@ struct ComparePricesView: View {
     private func saveStoresToList(_ result: CompareResult) {
         var changed = 0
         for item in toBuyMatched(result) {
-            guard let id = choice[item.id] else { continue }
+            guard let id = choice[item.id], id != Self.skip else { continue }
             let name = id == AmazonLinks.choice ? "Amazon" : storeName(id, result)
             if item.storeName != name { list.setStore(item, storeName: name); changed += 1 }
         }
