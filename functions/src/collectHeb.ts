@@ -139,9 +139,31 @@ export interface HebRegion {
  * Everyday prices come from the one monthly Apify run (priceBooks/heb-{everydayZip}) for every area.
  * With dryRun, nothing is written.
  */
-export async function collectHebDeals(zips: string[], dryRun = false, everydayZip = zips[0]) {
+export async function collectHebDeals(zips: string[], dryRun = false, everydayZip = zips[0], onlyIfNew = false) {
   const db = dryRun ? null : getFirestore();
   const now = Timestamp.now();
+
+  // Look up each area's current ad once (one small request per area).
+  const flyers = new Map<string, FlippFlyer | null>();
+  for (const zip of zips) {
+    flyers.set(zip, await currentHebFlyer(zip).catch((err) => {
+      console.warn(`H-E-B flyers near ${zip}: ${(err as Error).message}`);
+      return null;
+    }));
+  }
+  // Scheduled runs check several times a day so a new ad shows up within hours of starting
+  // (H-E-B's ad usually starts Wednesday, but holiday weeks move it). When every area's ad is
+  // the one already saved, there's nothing to do.
+  const seen = Object.fromEntries([...flyers].map(([zip, f]) => [zip, f?.id ?? null]));
+  const marker = db?.doc("collectors/heb");
+  if (onlyIfNew && marker) {
+    const saved = (await marker.get()).get("flyers") as Record<string, number | null> | undefined;
+    if (saved && zips.every((z) => saved[z] === seen[z]) && zips.some((z) => seen[z] !== null)) {
+      const summary = { areas: zips, regions: [] as HebRegion[], deals: 0, noAd: [] as string[], overCap: [] as string[], unchanged: true };
+      return { summary, deals: [] as Deal[] };
+    }
+  }
+
   const regions = new Map<number, HebRegion>();
   const dealsByFlyer = new Map<number, Deal[]>();
   const noAd: string[] = [];
@@ -151,10 +173,7 @@ export async function collectHebDeals(zips: string[], dryRun = false, everydayZi
     ((await db?.doc(`priceBooks/${everydayId}`).get())?.get("storeName") as string | undefined) ?? `H-E-B near ${everydayZip}`;
 
   for (const zip of zips) {
-    const flyer = await currentHebFlyer(zip).catch((err) => {
-      console.warn(`H-E-B flyers near ${zip}: ${(err as Error).message}`);
-      return null;
-    });
+    const flyer = flyers.get(zip) ?? null;
     if (!flyer) {
       noAd.push(zip);
       continue;
@@ -236,6 +255,7 @@ export async function collectHebDeals(zips: string[], dryRun = false, everydayZi
   if (db) {
     await markAreasReady(db, [...regions.values()].flatMap((r) => [r.sourceZip, ...r.sharedWith]));
     await db.collection("runs").add({ type: "heb", zip: zips[0], at: now, ...summary });
+    await marker!.set({ flyers: seen, at: now });
   }
   // Deals for the first (home) region, for the dry-run printout.
   const first = [...regions.values()][0];
