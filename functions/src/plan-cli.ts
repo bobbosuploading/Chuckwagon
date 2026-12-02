@@ -126,6 +126,7 @@ async function main() {
     // USE_UP and ON_HAND: foods at home, separated by ";".
     useUp: list(process.env.USE_UP),
     onHand: list(process.env.ON_HAND),
+    onHandChosen: process.env.ON_HAND ? true : undefined,
     storeTrip: (process.env.TRIP || undefined) as PlanRequest["storeTrip"],
     cheapest: process.env.CHEAPEST === "true" || undefined,
     longCooks: num(process.env.LONG_COOKS),

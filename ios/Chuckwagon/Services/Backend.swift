@@ -184,7 +184,11 @@ enum Backend {
             payload["haveAtHome"] = haveAtHome
         }
         // Cook from what's at home, the cheapest mode and long cooks (functions/src/plan.ts).
-        if !options.onHand.isEmpty { payload["onHand"] = Array(options.onHand.prefix(60)) }
+        if !options.onHand.isEmpty {
+            payload["onHand"] = Array(options.onHand.prefix(60))
+            // Tells the backend the shopper offered this food ("Cook from what I have" is on).
+            payload["onHandChosen"] = true
+        }
         if !options.useUp.isEmpty { payload["useUp"] = Array(options.useUp.prefix(12)) }
         if options.storeTrip != "full" { payload["storeTrip"] = options.storeTrip }
         if options.cheapest { payload["cheapest"] = true }

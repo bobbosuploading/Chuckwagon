@@ -79,6 +79,12 @@ export interface PlanRequest {
    */
   onHand?: string[];
   /**
+   * True when the shopper turned on "Cook from what I have" (build 13 and later). Without it,
+   * onHand is ignored on a full trip with nothing to use up: build 12 sent the whole on-hand list
+   * with every plan, and the planner built meals from it the shopper never offered.
+   */
+  onHandChosen?: boolean;
+  /**
    * Optional: food at home that needs using up ("2 lb chicken thighs", "half a bag of spinach").
    * Every item goes into a main meal. Cleaned by cleanFoodList.
    */
@@ -810,8 +816,11 @@ export async function planMeals(
   // Save the cleaned themes with the plan, not what was sent.
   const dislikedMeals = dislikedMealsFrom(req.dislikedMeals);
   const mealNotes = mealNotesFrom(req.mealNotes);
-  const onHand = cleanFoodList(req.onHand, MAX_ON_HAND);
   const useUp = cleanFoodList(req.useUp, MAX_USE_UP);
+  // On-hand food only counts when the shopper chose to cook from it (see onHandChosen). Build 12
+  // sends no flag, but a few-items or no-trip plan, or anything to use up, means it was on.
+  const onHandWanted = req.onHandChosen === true || storeTrip !== "full" || useUp.length > 0;
+  const onHand = onHandWanted ? cleanFoodList(req.onHand, MAX_ON_HAND) : [];
   const cheapest = req.cheapest === true;
   const longCooks = Math.min(cleanLongCooks(req.longCooks), mealCount);
   const longCookHow = cleanLongCookHow(req.longCookHow);
@@ -821,6 +830,7 @@ export async function planMeals(
     nightThemes: nightThemes.length ? nightThemes : undefined,
     onHand: onHand.length ? onHand : undefined,
     useUp: useUp.length ? useUp : undefined,
+    onHandChosen: undefined,
     storeTrip: storeTrip === "full" ? undefined : storeTrip,
     cheapest: cheapest || undefined,
     longCooks: longCooks || undefined,
