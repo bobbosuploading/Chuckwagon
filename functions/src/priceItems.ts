@@ -60,7 +60,9 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export async function priceRegularItems(
   db: Firestore,
   anthropic: Anthropic,
-  items: ItemToPrice[]
+  items: ItemToPrice[],
+  /** False: only each store's own (or price-region) prices, never a Kroger stand-in. */
+  allowEstimate = true
 ): Promise<{ prices: (ItemPrice | null)[]; inputTokens: number; outputTokens: number }> {
   const none = { prices: items.map(() => null), inputTokens: 0, outputTokens: 0 };
   if (items.length === 0) return none;
@@ -79,7 +81,7 @@ export async function priceRegularItems(
   }
   const own = items.map((it) => shortlist(it.item, books.get(it.storeId) ?? []));
   let fallback: PriceBookItem[] = [];
-  if (own.some((c, i) => c.length === 0 && !items[i].storeId.startsWith("kroger-"))) {
+  if (allowEstimate && own.some((c, i) => c.length === 0 && !items[i].storeId.startsWith("kroger-"))) {
     const kroger = await db
       .collection("priceBooks")
       .where(FieldPath.documentId(), ">=", "kroger-")
@@ -91,7 +93,7 @@ export async function priceRegularItems(
 
   const letters = "abcdefgh";
   const options: { candidates: PriceBookItem[]; estimate: boolean }[] = items.map((it, i) => {
-    if (own[i].length || it.storeId.startsWith("kroger-")) return { candidates: own[i], estimate: false };
+    if (own[i].length || it.storeId.startsWith("kroger-") || !allowEstimate) return { candidates: own[i], estimate: false };
     return { candidates: shortlist(it.item, fallback), estimate: true };
   });
   if (options.every((o) => o.candidates.length === 0)) return none;

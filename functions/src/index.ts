@@ -29,6 +29,7 @@ import {
   leaveHousehold,
 } from "./households";
 import { lookupBarcode, normalizeBarcode } from "./barcodes";
+import { COMPARE_LIMITS, compareListPrices } from "./comparePrices";
 
 initializeApp();
 
@@ -780,6 +781,63 @@ export const barcodeProduct = onCall(async (request) => {
   const product = await lookupBarcode(db, code);
   return { code, found: !!product, name: product?.name ?? "", brand: product?.brand ?? "", size: product?.size ?? "" };
 });
+
+/** Each compare is a few small Haiku calls (about a cent for a long list at 5 stores). */
+const COMPARE_PER_DAY = { perUser: 10, allUsers: 300 };
+
+/**
+ * "Compare prices" on the shopping list (comparePrices.ts).
+ * Data: { storeIds: string[] (up to 5), items: [{ text, note }] (up to 40) }.
+ * Returns { stores: [{ storeId, storeName, chain, priced, total }], items: [{ text, prices: [...] }] }.
+ */
+export const compareShoppingList = onCall(
+  { secrets: [ANTHROPIC_API_KEY], timeoutSeconds: 120, memory: "512MiB" },
+  async (request) => {
+    requireApp(request, "compareShoppingList");
+    if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first");
+    const raw = (request.data ?? {}) as { storeIds?: unknown; items?: unknown };
+    const storeIds = Array.isArray(raw.storeIds)
+      ? [...new Set(raw.storeIds.filter((s): s is string => typeof s === "string" && /^[\w.-]{1,80}$/.test(s)))]
+      : [];
+    const items = Array.isArray(raw.items)
+      ? raw.items
+          .map((i) => ({
+            text: String((i as { text?: unknown })?.text ?? "").trim().slice(0, 120),
+            note: String((i as { note?: unknown })?.note ?? "").trim().slice(0, 120),
+          }))
+          .filter((i) => i.text)
+      : [];
+    if (!storeIds.length || !items.length) throw new HttpsError("invalid-argument", "Send at least one store and one item");
+    if (storeIds.length > COMPARE_LIMITS.maxStores || items.length > COMPARE_LIMITS.maxItems) {
+      throw new HttpsError("invalid-argument", `Compare up to ${COMPARE_LIMITS.maxItems} items at ${COMPARE_LIMITS.maxStores} stores at a time.`);
+    }
+    const db = getFirestore();
+    const uid = request.auth.uid;
+    const day = today();
+    const mine = db.collection("usage").doc(`${uid}_${day}`);
+    const everyone = db.collection("usage").doc(`all_${day}`);
+    await db.runTransaction(async (tx) => {
+      const [m, e] = await Promise.all([tx.get(mine), tx.get(everyone)]);
+      if (((m.get("compares") as number | undefined) ?? 0) >= COMPARE_PER_DAY.perUser) {
+        throw new HttpsError("resource-exhausted", `You've compared prices ${COMPARE_PER_DAY.perUser} times today. Try again tomorrow.`);
+      }
+      if (((e.get("compares") as number | undefined) ?? 0) >= COMPARE_PER_DAY.allUsers) {
+        throw new HttpsError("resource-exhausted", "Price checks are extra busy today. Please try again tomorrow.");
+      }
+      tx.set(mine, { uid, day, compares: FieldValue.increment(1) }, { merge: true });
+      tx.set(everyone, { day, compares: FieldValue.increment(1) }, { merge: true });
+    });
+    const result = await compareListPrices(db, new Anthropic({ apiKey: ANTHROPIC_API_KEY.value() }), storeIds, items);
+    logger.info("List prices compared", {
+      uid,
+      stores: result.stores.map((s) => `${s.storeId}:${s.priced}`),
+      items: items.length,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+    });
+    return { stores: result.stores, items: result.items };
+  }
+);
 
 /** Leaves the shopper's household. The last one out removes the list. */
 export const leaveHouseholdList = onCall(async (request) => {

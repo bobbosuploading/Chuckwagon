@@ -14,6 +14,7 @@ struct SharedListView: View {
     @State private var editing: HouseholdList.Item?
     @State private var message: String?
     @State private var scanning = false
+    @State private var comparing = false
     @FocusState private var adding: Bool
 
     private var unchecked: [HouseholdList.Item] { list.items.filter { !$0.checked } }
@@ -67,6 +68,16 @@ struct SharedListView: View {
                     }
                 }
 
+                if list.uncheckedCount > 0 {
+                    Section {
+                        Button { comparing = true } label: {
+                            Label("Compare prices at my stores", systemImage: "dollarsign.arrow.circlepath")
+                        }
+                    } footer: {
+                        Text("See what your list costs at each store, pick where to buy each item, then send it to a cart or share it.")
+                    }
+                }
+
                 if list.loading && list.items.isEmpty {
                     Section { ProgressView().frame(maxWidth: .infinity) }
                 } else if list.items.isEmpty {
@@ -114,6 +125,7 @@ struct SharedListView: View {
                 if showsDone { Button("Done") { dismiss() } }
             }
             .sheet(isPresented: $scanning) { BarcodeScanView() }
+            .sheet(isPresented: $comparing) { ComparePricesView() }
             .sheet(item: $editing) { item in
                 EditItemSheet(item: item)
                     .presentationDetents([.medium])

@@ -347,6 +347,17 @@ final class HouseholdList {
         itemsRef(householdId).document(item.id).updateData(change)
     }
 
+    /// Shows where to buy it ("at H-E-B") under the item. Empty clears it.
+    func setStore(_ item: Item, storeName: String) {
+        guard let householdId else { return }
+        let name = storeName.trimmingCharacters(in: .whitespaces)
+        if let i = items.firstIndex(where: { $0.id == item.id }) { items[i].storeName = name }
+        itemsRef(householdId).document(item.id).updateData([
+            "storeName": name.isEmpty ? FieldValue.delete() : String(name.prefix(80)),
+            "updatedAt": FieldValue.serverTimestamp(),
+        ])
+    }
+
     func delete(_ items: [Item]) {
         guard let householdId, !items.isEmpty else { return }
         let batch = db.batch()
