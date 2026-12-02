@@ -151,15 +151,25 @@ struct BarcodeScanView: View {
             stage = .found(code)
             return
         }
+        var serverError: Error?
         do {
             let result = try await Functions.functions().httpsCallable("barcodeProduct").call(["code": code])
             let data = result.data as? [String: Any]
-            name = data?["name"] as? String ?? ""
-            stage = (data?["found"] as? Bool ?? false) && !name.isEmpty ? .found(code) : .notFound(code)
+            name = (data?["found"] as? Bool ?? false) ? data?["name"] as? String ?? "" : ""
         } catch {
-            // Offline or a limit: let them type it rather than lose the scan.
+            serverError = error
             name = ""
-            problem = Backend.friendlyMessage(for: error)
+        }
+        // UPCitemdb's free lookup limits each internet address, and our server shares its
+        // address with many others, so it's often refused there. Ask it from this phone too.
+        if name.isEmpty, let fromPhone = await BarcodeNames.upcItemDb(code) {
+            name = fromPhone
+        }
+        if !name.isEmpty {
+            stage = .found(code)
+        } else {
+            // Offline or a limit: let them type it rather than lose the scan.
+            if let serverError { problem = Backend.friendlyMessage(for: serverError) }
             stage = .notFound(code)
         }
     }
@@ -320,6 +330,29 @@ enum BarcodeNames {
 
     static func name(for code: String) -> String? {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?[code]
+    }
+
+    /// UPCitemdb's free trial lookup (no key, about 100 a day per internet address), straight
+    /// from the phone. Returns "Brand Product, size", or nil.
+    static func upcItemDb(_ code: String) async -> String? {
+        // It's surest with the 12-digit UPC; phones read those as 13 digits with a leading 0.
+        let upc = code.count == 13 && code.hasPrefix("0") ? String(code.dropFirst()) : code
+        guard let url = URL(string: "https://api.upcitemdb.com/prod/trial/lookup?upc=\(upc)") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let item = (json["items"] as? [[String: Any]])?.first else { return nil }
+        let clean = { (v: Any?) in ((v as? String) ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        var name = clean(item["title"])
+        guard !name.isEmpty else { return nil }
+        let brand = clean(item["brand"])
+        if !brand.isEmpty, !name.localizedCaseInsensitiveContains(brand) { name = "\(brand) \(name)" }
+        let size = clean(item["size"])
+        let key = { (t: String) in t.lowercased().filter { $0.isLetter || $0.isNumber } }
+        if !size.isEmpty, !key(name).contains(key(size)) { name += ", \(size)" }
+        return String(name.prefix(120))
     }
 
     static func remember(_ name: String, for code: String) {
