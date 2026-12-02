@@ -1,6 +1,7 @@
 /**
  * Loads the current H-E-B weekly ad into Firestore (GitHub Actions).
  * HOME_ZIP (default 77437); AREA_ZIPS (optional, comma-separated) instead of the registered areas.
+ * ONLY_IF_NEW=1 (scheduled runs) skips the run when every area's ad is the one already saved.
  * DRY_RUN=1 prints the deals without writing.
  * GOOGLE_APPLICATION_CREDENTIALS = path to a Firebase service account JSON file (not needed for a dry run).
  */
@@ -15,8 +16,13 @@ async function main() {
   const canRead = !dryRun || !!process.env.GOOGLE_APPLICATION_CREDENTIALS;
   if (canRead) initializeApp();
   const zips = await loadAreaZips(canRead ? getFirestore() : null, zip);
-  const { summary, deals } = await collectHebDeals(zips, dryRun, zip);
+  const onlyIfNew = process.env.ONLY_IF_NEW === "1";
+  const { summary, deals } = await collectHebDeals(zips, dryRun, zip, onlyIfNew);
   console.log(JSON.stringify(summary, null, 2));
+  if ("unchanged" in summary) {
+    console.log("Same H-E-B ads as last time; nothing to update.");
+    return;
+  }
   for (const d of deals) {
     const price = d.salePrice !== null ? `$${d.salePrice}${d.soldBy === "WEIGHT" ? "/lb" : ""}` : "promo";
     const promo = d.promo ? `  [${d.promo.slice(0, 90)}]` : "";
