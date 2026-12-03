@@ -40,7 +40,7 @@ interface FlippFlyer { id: number; merchant: string; name?: string; valid_from: 
 const NON_FOOD = /holiday|ornament|gift|greeting card|tissue paper|bows\b|lights|tree topper|stocking|plush|tees\b|napkin|plates|plastic cups|paper cups|cutlery|batter(y|ies)|mobile|samsung|phone|vitamin|zinc|mucinex|delsym|biofreeze|toothpaste|colgate|body wash|soap|deodorant|shampoo|lotion|cleaner|febreze|detergent|laundry|fabric softener|beauty|stp\b|motor|pet food|cat food|dog food|cat litter|dog treats|toy/i;
 const DRINKS = /coffee|soda|cola|dr pepper|7up|sunkist|canada dry|a&w|mountain dew|pepsi|coke|sprite|gatorade|water\b|juice|tea\b|beer|budweiser|bud light|coors|miller|michelob|wine/i;
 
-function adCategory(name: string, fallback: Deal["category"]): Deal["category"] {
+export function adCategory(name: string, fallback: Deal["category"]): Deal["category"] {
   if (NON_FOOD.test(name)) return "household";
   if (DRINKS.test(name)) return "pantry";
   return fallback;
@@ -168,8 +168,10 @@ export async function collectFlippAds(zips: string[], chains = AD_CHAINS, dryRun
       for (const d of deals) writer.set(db.doc(`deals/${storeId}_${d.productId}`), withStockUp(d));
       await writer.flush();
       const stale = await db.collection("deals").where("storeId", "==", storeId).where("fetchedAt", "<", now).get();
-      stale.forEach((d) => writer.delete(d.ref));
-      summary.removed = stale.size;
+      // Deals from the weekly price file (priceFile.ts) fill gaps in the ad; that import replaces them.
+      const gone = stale.docs.filter((d) => d.get("source") !== "price-file");
+      gone.forEach((d) => writer.delete(d.ref));
+      summary.removed = gone.length;
       await writer.close();
       covered.push(zip);
       await db.collection("runs").add({ type: `ad-${c.key}`, zip, at: now, ...summary });

@@ -42,6 +42,8 @@ jobs:
             echo "USDA_API_KEY=${USDA_API_KEY:-DEMO_KEY}"
             # Always write these: non-interactive deploys fail on an unset param even when the code has a default.
             echo "BLOOM_FIREBASE_PROJECT_ID=${BLOOM_FIREBASE_PROJECT_ID:-bloom-circle-3f6b8}"
+            # Upload code for the weekly price file page (/prices). Empty turns the upload off.
+            echo "PRICE_IMPORT_TOKEN=$PRICE_IMPORT_TOKEN"
           } > .env
           echo "App Check enforcement: ${APP_CHECK_ENFORCE:-true}"
         env:
@@ -57,6 +59,8 @@ jobs:
           USDA_API_KEY: ${{ secrets.USDA_API_KEY }}
           # Repo variable (optional): Bloom Circle's Firebase project id for bloomMeals. Unset = bloom-circle-3f6b8; "off" turns it off.
           BLOOM_FIREBASE_PROJECT_ID: ${{ vars.BLOOM_FIREBASE_PROJECT_ID }}
+          # Repo secret (optional): upload code for the weekly price file page. Unset = upload off.
+          PRICE_IMPORT_TOKEN: ${{ secrets.PRICE_IMPORT_TOKEN }}
       - name: Deploy
         run: npx --yes firebase-tools@14 deploy --project chuckwagon-ebbcc --only "${{ inputs.what }}" --non-interactive --force
         env:

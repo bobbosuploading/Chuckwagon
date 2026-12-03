@@ -40,8 +40,9 @@ export interface Deal {
   /** Worth buying extra of (set when saved; see stockUp.ts). */
   stockUp?: StockUp | null;
   /** shopper-ad: read from a shopper's photo of a printed ad (see adScans.ts).
-   *  shopper-share: shared from social media (sharedDeals.ts; only in plans, never in deals/). */
-  source: "kroger-api" | "flipp" | "walmart-api" | "shopper-ad" | "shopper-share";
+   *  shopper-share: shared from social media (sharedDeals.ts; only in plans, never in deals/).
+   *  price-file: the weekly store price file (priceFile.ts). */
+  source: "kroger-api" | "flipp" | "walmart-api" | "shopper-ad" | "shopper-share" | "price-file";
   fetchedAt: Timestamp;
 }
 

@@ -47,10 +47,10 @@ const CATEGORY_WORDS: [Category, RegExp][] = [
   ["meat", /beef|chuck|steak|pork|chicken|turkey|ham\b|sausage|bacon|brisket|ribs|ground|tamales|wings|thighs|drumsticks/i],
   ["dairy", /cheese|milk|yogurt|butter|cream cheese|sour cream|eggs|charcuterie/i],
   ["bakery", /bakery|bread|pie|tortilla|buns|rolls|cake|muffin/i],
-  ["produce", /apple|pear|grapefruit|mango|tomato|potato|onion|pepper|avocado|lettuce|banana|orange|grape|berr|squash|carrot|celery|broccoli|fresh/i],
+  ["produce", /apple|pear|grapefruit|mandarin|clementine|mango|tomato|potato|onion|pepper|avocado|lettuce|banana|orange|grape|berr|squash|carrot|celery|broccoli|fresh/i],
 ];
 
-function categorize(text: string): Category {
+export function categorize(text: string): Category {
   for (const [cat, re] of CATEGORY_WORDS) if (re.test(text)) return cat;
   return "pantry";
 }
@@ -238,8 +238,10 @@ export async function collectHebDeals(zips: string[], dryRun = false, everydayZi
     for (const d of deals) writer.set(db.doc(`deals/${storeId}_${d.productId}`), d);
     await writer.flush();
     const stale = await db.collection("deals").where("storeId", "==", storeId).where("fetchedAt", "<", now).get();
-    stale.forEach((d) => writer.delete(d.ref));
-    region.removed = stale.size;
+    // Deals from the weekly price file (priceFile.ts) fill gaps in the ad; that import replaces them.
+    const gone = stale.docs.filter((d) => d.get("source") !== "price-file");
+    gone.forEach((d) => writer.delete(d.ref));
+    region.removed = gone.length;
     await writer.close();
     // Fill in regular prices (and savings) from the H-E-B price book, when there is one.
     region.regularPricesAdded = (await enrichHebDeals(db, storeId, everydayId)).enriched;
