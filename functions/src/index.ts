@@ -790,7 +790,7 @@ const COMPARE_PER_DAY = { perUser: 10, allUsers: 300 };
 /**
  * "Compare prices" on the shopping list (comparePrices.ts).
  * Data: { storeIds: string[] (up to 5), items: [{ text, note }] (up to 40) }.
- * Returns { stores: [{ storeId, storeName, chain, priced, total }], items: [{ text, prices: [...] }] }.
+ * Returns { stores: [{ storeId, storeName, chain, priced, total }], items: [{ text, prices: [...], coupons: [{ storeId, name, text, savings, clip, priceAfter }] }] }.
  */
 export const compareShoppingList = onCall(
   { secrets: [ANTHROPIC_API_KEY], timeoutSeconds: 120, memory: "512MiB" },

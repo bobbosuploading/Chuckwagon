@@ -27,11 +27,13 @@ import { categorize } from "./collectHeb";
 import { adCategory } from "./collectFlippAds";
 import { words } from "./priceBook";
 import { withStockUp } from "./stockUp";
+import { clipWhere } from "./coupons";
 
 export const PRICE_FILE = "price-file" as const;
 /** Caps so a broken file can't flood Firestore. */
 const MAX_STORES = 30;
 const MAX_DEALS_PER_STORE = 1500;
+const MAX_COUPONS_PER_STORE = 3000;
 
 // ---------- The file ----------
 
@@ -47,6 +49,23 @@ export interface FileDeal {
   category?: string | null;
   valid_through?: string | null;
   source_url?: string | null;
+  /** True when the price needs a digital coupon clipped in the store's app. */
+  digital_coupon?: boolean | null;
+}
+
+/** One of a store's digital coupons (H-E-B's full coupon list), separate from the ad's deals. */
+export interface FileCoupon {
+  coupon_id?: string | null;
+  offer_text?: string | null;
+  product?: string | null;
+  brand?: string | null;
+  /** "$2 off", "$1 off 2", "25% off" */
+  amount_off?: string | null;
+  min_quantity?: string | null;
+  limit?: string | null;
+  /** "12/24/2026" */
+  expires?: string | null;
+  source_url?: string | null;
 }
 
 export interface FileStore {
@@ -61,6 +80,7 @@ export interface FileStore {
   lat?: number;
   lng?: number;
   deals: FileDeal[];
+  digital_coupons?: FileCoupon[];
 }
 
 export interface PriceFile {
@@ -80,6 +100,8 @@ export function checkPriceFile(data: unknown): PriceFile {
     if (typeof s?.name !== "string" || !s.name.trim()) throw new Error("A store has no name");
     if (!Array.isArray(s.deals)) throw new Error(`${s.name}: no "deals" list`);
     if (s.deals.length > MAX_DEALS_PER_STORE) throw new Error(`${s.name}: too many deals (${s.deals.length})`);
+    if (s.digital_coupons !== undefined && !Array.isArray(s.digital_coupons)) throw new Error(`${s.name}: "digital_coupons" isn't a list`);
+    if ((s.digital_coupons?.length ?? 0) > MAX_COUPONS_PER_STORE) throw new Error(`${s.name}: too many coupons (${s.digital_coupons!.length})`);
   }
   return f;
 }
@@ -153,9 +175,9 @@ function sane(p: ParsedPrice): ParsedPrice {
 // ---------- Deals ----------
 
 /** Condition notes from the bot that only describe where it read the item, not the deal. */
-const BOT_NOTES = /^(listed (in|on)|the official|same official|captured|no shorter|official digital)/i;
+const BOT_NOTES = /^(listed (in|on)|the official|same official|captured|no shorter|official digital|heb\.com card badge)/i;
 
-function promoText(d: FileDeal, sale: ParsedPrice): string | null {
+function promoText(d: FileDeal, sale: ParsedPrice, clip: string): string | null {
   const parts: string[] = [];
   if (sale.multi) parts.push(sale.multi);
   if (sale.price === null && d.sale_price) parts.push(d.sale_price);
@@ -163,8 +185,67 @@ function promoText(d: FileDeal, sale: ParsedPrice): string | null {
     const s = c.replace(/\s+/g, " ").trim();
     if (s && !BOT_NOTES.test(s)) parts.push(s.replace(/[.)]$/, ""));
   }
+  // Coupon deals always say so, which is also how Compare prices finds them (coupons.ts).
+  if (d.digital_coupon && !parts.some((p) => /clip/i.test(p))) parts.push(`Digital coupon. ${clip}`);
   const text = parts.join(". ").replace(/\s+/g, " ").trim();
   return text ? text.slice(0, 240) : null;
+}
+
+/** Things in H-E-B's coupon list that the ad word lists don't know aren't food. */
+const COUPON_NON_FOOD = /ninja|air fryer|blender|kitchen system|appliance|playset|\btoys?\b|storage set|containers?\b|rubbermaid|ziploc|cat treats|dog treats|cat |dog |pet |litter|diaper|wipes|lubricant|first response|pregnancy|vitamin|supplement|medicine|allergy|pain relie|razor|cosmetic|makeup|nail|fabric|laundry|bleach|cleaning|paper towel|bath tissue|toilet paper|candle|battery|batteries/i;
+
+/** "$2 off" -> 2. Coupons that need more than one item ("$1 off 2") or are a percent give null. */
+export function amountOff(text: string | null | undefined, minQuantity?: string | null): number | null {
+  if (!text || (minQuantity && Number(minQuantity) > 1)) return null;
+  const m = text.trim().match(/^\$\s*(\d{1,3}(?:\.\d{1,2})?)\s*off$/i);
+  return m ? Number(m[1]) : null;
+}
+
+/** "12/24/2026" -> "2026-12-24", or null. */
+function usDate(text: string | null | undefined): string | null {
+  const m = text?.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : null;
+}
+
+/**
+ * A store's digital coupon list as deals with no price (they're "Save $2 on ..." offers).
+ * They show in the store's deal list and in Compare prices, never in meal plans (plan.ts).
+ */
+export function couponDeals(s: FileStore, storeId: string, chain: string, today: string, now: Timestamp): Deal[] {
+  const clip = clipWhere(chain);
+  const out = new Map<string, Deal>();
+  for (const c of s.digital_coupons ?? []) {
+    const offer = (c.offer_text || c.product || "").replace(/\s+/g, " ").trim();
+    if (!offer) continue;
+    const validTo = usDate(c.expires) ?? (s.ad_valid_to ?? "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(validTo) && validTo < today) continue;
+    // Basket coupons ("$10 off when you buy $40") don't take that much off one item.
+    const savings = /when you buy|basket|retail \$|\bbuy\b/i.test(offer) ? null : amountOff(c.amount_off, c.min_quantity);
+    const id = String(c.coupon_id ?? "").replace(/[^\w-]/g, "").slice(0, 40) ||
+      createHash("sha1").update(offer.toLowerCase()).digest("hex").slice(0, 16);
+    const promo = [offer, c.limit, `Digital coupon. ${clip}`].filter(Boolean).join(". ").replace(/\.\./g, ".").slice(0, 240);
+    out.set(id, {
+      storeId,
+      chain,
+      productId: `zcoupon-${id}`,
+      name: offer.slice(0, 140),
+      brand: c.brand?.trim() || null,
+      size: null,
+      soldBy: "UNIT",
+      category: COUPON_NON_FOOD.test(offer) ? "household" : adCategory(offer, categorize(offer)),
+      krogerCategories: [],
+      imageUrl: null,
+      regularPrice: null,
+      salePrice: null,
+      savings,
+      pctOff: 0,
+      promo,
+      ...(validTo ? { validTo } : {}),
+      source: PRICE_FILE,
+      fetchedAt: now,
+    });
+  }
+  return [...out.values()];
 }
 
 /** Our category: non-food never reaches meal plans; the file's own aisle is used when it's one of ours. */
@@ -205,7 +286,7 @@ export function toDeals(s: FileStore, storeId: string, chain: string, today: str
     const sale = sane(parsePrice(d.sale_price));
     const unit = sane(parsePrice(d.unit_price));
     const regular = sane(parsePrice(d.regular_price));
-    const promo = promoText(d, sale);
+    const promo = promoText(d, sale, clipWhere(chain));
     // Banners and tiles with no price and no words are useless.
     if (sale.price === null && !promo) continue;
     const regularPrice = regular.price !== null && sale.price !== null && regular.price > sale.price ? regular.price : null;
@@ -213,7 +294,9 @@ export function toDeals(s: FileStore, storeId: string, chain: string, today: str
     const deal: Deal = {
       storeId,
       chain,
-      productId: flippId(d.source_url) ?? fileProductId(d),
+      // Priceless coupons get a "z" id: deals with the same % off list in id order, so this keeps
+      // hundreds of "Save $1" coupons behind the ad's real prices in the app's deal list.
+      productId: flippId(d.source_url) ?? `${sale.price === null ? "z" : ""}${fileProductId(d)}`,
       name: d.item.replace(/\s+/g, " ").trim().slice(0, 140),
       brand: d.brand?.replace(/\s+/g, " ").trim() || null,
       size: d.size?.replace(/\s+/g, " ").trim().slice(0, 140) || null,
@@ -303,7 +386,7 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
 
   for (const s of file.stores) {
     const chain = chainName(s.name);
-    const base: StoreResult = { name: `${chain}${s.location ? `, ${s.location}` : ""}`, storeId: null, inFile: s.deals.length, added: 0, alreadyThere: 0, removed: 0, sample: [] };
+    const base: StoreResult = { name: `${chain}${s.location ? `, ${s.location}` : ""}`, storeId: null, inFile: s.deals.length + (s.digital_coupons?.length ?? 0), added: 0, alreadyThere: 0, removed: 0, sample: [] };
     if (API_CHAINS.test(chain)) {
       results.push({ ...base, skipped: "we get this chain's prices from its own API" });
       continue;
@@ -333,7 +416,7 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
       }
     }
 
-    let deals = toDeals(s, target, chain, today, now);
+    let deals = [...toDeals(s, target, chain, today, now), ...couponDeals(s, target, chain, today, now)];
     const result: StoreResult = { ...base, storeId: target, mode: existing ? "fill" : "own" };
 
     if (db) {

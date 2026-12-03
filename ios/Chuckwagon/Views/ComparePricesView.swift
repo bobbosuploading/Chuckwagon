@@ -199,12 +199,36 @@ struct ComparePricesView: View {
             if compared.prices.isEmpty {
                 Text("No store prices for this yet.").font(.caption).foregroundStyle(.secondary)
             }
+            ForEach(compared.coupons ?? [], id: \.storeId) { coupon in
+                couponRow(coupon, storeName: storeName(coupon.storeId, result))
+            }
             optionRow(picked: choice[item.id] == AmazonLinks.choice, title: "Amazon", detail: "Price shown on Amazon",
                       amount: nil, cheapest: false) { choice[item.id] = AmazonLinks.choice }
             optionRow(picked: choice[item.id] == Self.skip, title: "Skip for now", detail: "Stays on your list",
                       amount: nil, cheapest: false) { choice[item.id] = Self.skip }
         }
         .padding(.vertical, 4)
+    }
+
+    /// A digital coupon at one of the stores: what it is, where to clip it, and the price after it.
+    private func couponRow(_ coupon: CompareResult.Coupon, storeName: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "ticket.fill").foregroundStyle(Theme.mustard)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(storeName) coupon: \(coupon.headline)")
+                    .font(Theme.body(.footnote, weight: .semibold)).foregroundStyle(Theme.ink)
+                    .lineLimit(3)
+                Text(coupon.clip).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let after = coupon.priceAfter {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(after.dollars).font(Theme.body(.footnote, weight: .semibold)).foregroundStyle(Theme.sage)
+                    Text("after coupon").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.leading, 2)
     }
 
     private func optionRow(picked: Bool, title: String, detail: String, amount: String?, cheapest: Bool,
@@ -438,9 +462,29 @@ struct CompareResult: Decodable {
             return parts.joined(separator: " · ")
         }
     }
+    /// A digital coupon at one of the stores that fits this item.
+    struct Coupon: Decodable {
+        var storeId: String
+        var name: String
+        var text: String
+        /// Dollars off, when it's a plain "Save $X".
+        var savings: Double?
+        /// "Clip it in the H-E-B app or on heb.com"
+        var clip: String
+        /// The store's price for the item minus the coupon, when both are known.
+        var priceAfter: Double?
+
+        /// "Save $1 on Colgate Total Toothpaste" when the amount is known, else the coupon's own words.
+        var headline: String {
+            if let savings { return "Save \(savings.dollars) on \(name)" }
+            return text.isEmpty ? name : "\(name): \(text)"
+        }
+    }
     struct Item: Decodable {
         var text: String
         var prices: [Price]
+        /// Missing from servers before coupons were added.
+        var coupons: [Coupon]?
     }
     var stores: [StoreTotal]
     var items: [Item]
