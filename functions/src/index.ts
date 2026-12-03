@@ -30,6 +30,8 @@ import {
 } from "./households";
 import { lookupBarcode, normalizeBarcode } from "./barcodes";
 import { COMPARE_LIMITS, compareListPrices } from "./comparePrices";
+import { checkPriceFile, importPriceFile, lastImported, summarize } from "./priceFile";
+import { timingSafeEqual } from "node:crypto";
 
 initializeApp();
 
@@ -881,3 +883,63 @@ export { krogerConnectUrl, krogerCallback, krogerAccessToken, krogerDisconnect, 
 
 // Per-serving macros for meals, and the endpoint Bloom Circle reads them from (mealMacros.ts).
 export { addPlanMacros, bloomMeals } from "./mealMacros";
+
+/**
+ * Weekly store price file (priceFile.ts). The owner uploads it at /prices (hosting/prices.html);
+ * the owner's bot can POST it here too. Needs the private upload code PRICE_IMPORT_TOKEN (repo
+ * secret, written by the deploy workflow). With no code set, this is off.
+ *   POST /api/import-prices?check=1&force=1&name=file.json   Authorization: Bearer <code>   body: the JSON file
+ * check=1 only shows what would load. force=1 loads a file older than the last one loaded.
+ */
+const PRICE_IMPORT_TOKEN = defineString("PRICE_IMPORT_TOKEN", { default: "" });
+
+function tokenMatches(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export const importPrices = onRequest({ memory: "512MiB", timeoutSeconds: 120, maxInstances: 1 }, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method !== "POST") {
+    res.status(405).type("text/plain").send("POST the price file");
+    return;
+  }
+  const expected = PRICE_IMPORT_TOKEN.value().trim();
+  const given = String(req.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (expected.length < 16) {
+    res.status(503).type("text/plain").send("Price upload isn't set up yet (no PRICE_IMPORT_TOKEN).");
+    return;
+  }
+  if (!tokenMatches(given, expected)) {
+    logger.warn("Price import refused: wrong upload code");
+    res.status(401).type("text/plain").send("Wrong upload code.");
+    return;
+  }
+  const check = req.query.check === "1";
+  const force = req.query.force === "1";
+  const fileName = String(req.query.name ?? "upload.json").replace(/[^\w.-]/g, "_").slice(0, 80);
+  try {
+    const body: unknown =
+      req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)
+        ? req.body
+        : JSON.parse((req.rawBody ?? Buffer.from("")).toString("utf8"));
+    const file = checkPriceFile(body);
+    const db = getFirestore();
+    if (!check && !force) {
+      const last = await lastImported(db);
+      if (last && Date.parse(file.generated_at) < Date.parse(last.generatedAt)) {
+        res.status(409).type("text/plain").send(
+          `This file (made ${file.generated_at}) is older than ${last.file} (made ${last.generatedAt}), which is already loaded. Tick "Load it even if it's older" to load it anyway.`
+        );
+        return;
+      }
+    }
+    const results = await importPriceFile(db, file, "77437", fileName, !check);
+    logger.info("Price file", { check, fileName, stores: results.map((r) => `${r.storeId ?? r.name}: ${r.skipped ?? r.added}`) });
+    res.type("text/plain").send(summarize(results, fileName, file.generated_at, check, 15));
+  } catch (err) {
+    logger.warn("Price import failed", { message: (err as Error).message });
+    res.status(400).type("text/plain").send(`Couldn't load this file: ${(err as Error).message}`);
+  }
+});

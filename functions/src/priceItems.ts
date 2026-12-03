@@ -35,6 +35,39 @@ export interface ItemPrice {
    *  "nearby": the same chain's price at the store this one shares prices with (regions.ts).
    *  "estimate": no price for this chain, so a Kroger price stands in. */
   source: "store" | "receipt" | "nearby" | "estimate";
+  /** The price is this week's ad price (Compare prices only). */
+  onAd?: boolean;
+}
+
+/**
+ * A store's current weekly-ad prices as price book items, for stores whose ads list prices
+ * but that have no everyday price book (H-E-B and Lowe's Market ads, the weekly price file).
+ * Kroger's sale prices are already promos in its price book, so they're left out here.
+ */
+async function loadAdPrices(db: Firestore, dealStoreId: string): Promise<(PriceBookItem & { ad: true })[]> {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
+  const snap = await db.collection("deals").where("storeId", "==", dealStoreId).get();
+  const out: (PriceBookItem & { ad: true })[] = [];
+  for (const doc of snap.docs) {
+    const d = doc.data();
+    const sale = d.salePrice as number | null;
+    if (!(typeof sale === "number" && sale > 0) || d.source === "kroger-api") continue;
+    const validTo = String(d.validTo ?? "").slice(0, 10);
+    if (validTo && validTo < today) continue;
+    const regular = typeof d.regularPrice === "number" && d.regularPrice > sale ? (d.regularPrice as number) : sale;
+    out.push({
+      name: String(d.name),
+      size: (d.size as string | null) ?? null,
+      price: regular,
+      promo: sale,
+      soldBy: d.soldBy === "WEIGHT" ? "WEIGHT" : "UNIT",
+      category: (d.category as PriceBookItem["category"]) ?? null,
+      source: "weekly-ad",
+      seenAt: today,
+      ad: true,
+    });
+  }
+  return out;
 }
 
 const PickSchema = z.object({
@@ -62,7 +95,9 @@ export async function priceRegularItems(
   anthropic: Anthropic,
   items: ItemToPrice[],
   /** False: only each store's own (or price-region) prices, never a Kroger stand-in. */
-  allowEstimate = true
+  allowEstimate = true,
+  /** Also price from the store's current weekly-ad deals (Compare prices). */
+  withAdDeals = false
 ): Promise<{ prices: (ItemPrice | null)[]; inputTokens: number; outputTokens: number }> {
   const none = { prices: items.map(() => null), inputTokens: 0, outputTokens: 0 };
   if (items.length === 0) return none;
@@ -75,9 +110,11 @@ export async function priceRegularItems(
   const books = new Map<string, PriceBookItem[]>();
   for (const id of new Set(items.map((i) => i.storeId))) {
     const own = await loadPriceBook(db, id);
-    const from = (await db.doc(`stores/${id}`).get()).get("everydayFrom") as string | undefined;
+    const store = await db.doc(`stores/${id}`).get();
+    const from = store.get("everydayFrom") as string | undefined;
     const shared = from && from !== id ? (await loadPriceBook(db, from)).map((p) => ({ ...p, shared: true })) : [];
-    books.set(id, [...own, ...shared]);
+    const ads = withAdDeals ? await loadAdPrices(db, (store.get("dealsFrom") as string | undefined) ?? id) : [];
+    books.set(id, [...own, ...shared, ...ads]);
   }
   const own = items.map((it) => shortlist(it.item, books.get(it.storeId) ?? []));
   let fallback: PriceBookItem[] = [];
@@ -133,7 +170,9 @@ export async function priceRegularItems(
       ? Math.min(Math.max(round2(pick.quantity), 0.25), 20)
       : Math.min(Math.max(Math.round(pick.quantity), 1), 20);
     const unitPrice = p.promo ?? p.price;
+    const fromAd = (p as PriceBookItem & { ad?: boolean }).ad === true;
     prices[i] = {
+      ...(fromAd ? { onAd: true } : {}),
       product: p.name,
       size: p.size,
       unitPrice,

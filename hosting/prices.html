@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Upload prices · Chuckwagon</title>
+<meta name="theme-color" content="#3D2B1F">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<style>
+  .card label { display: block; font-weight: 700; margin: 14px 0 6px; }
+  .card input[type=password], .card input[type=file] { width: 100%; box-sizing: border-box; font: inherit; padding: 10px; border-radius: 10px; border: 1px solid rgba(43,33,24,.25); background: #fff; }
+  .card .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+  .card button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 12px 18px; cursor: pointer; }
+  .card button.go { background: var(--red); color: #fff; }
+  .card button.check { background: var(--mustard); color: var(--ink); }
+  .card button:disabled { opacity: .5; cursor: default; }
+  .check-line { display: flex; gap: 8px; align-items: center; font-size: 15px; margin-top: 12px; }
+  pre { white-space: pre-wrap; word-break: break-word; background: #fff; border-radius: 12px; padding: 14px; font-size: 13px; line-height: 1.4; min-height: 2em; }
+</style>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <img src="/icon.svg" alt="">
+  <a class="name" href="/">Chuckwagon</a>
+</div></header>
+<main class="wrap doc">
+  <h1>Upload this week's prices</h1>
+  <p class="note">For the Chuckwagon team. Pick the weekly price file (grocery_deals_….json). "Check" shows what would load without saving anything. "Load" saves it to the app.</p>
+  <div class="card">
+    <label for="code">Upload code</label>
+    <input id="code" type="password" autocomplete="current-password" placeholder="Remembered on this device">
+    <label for="file">Price file</label>
+    <input id="file" type="file" accept=".json,application/json">
+    <label class="check-line"><input id="force" type="checkbox"> Load it even if it's older than the last file loaded</label>
+    <div class="row">
+      <button class="check" id="checkBtn" type="button">Check</button>
+      <button class="go" id="loadBtn" type="button">Load</button>
+    </div>
+  </div>
+  <h2>Result</h2>
+  <pre id="out">Nothing yet.</pre>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  try { $("code").value = localStorage.getItem("priceCode") || ""; } catch (e) {}
+  async function send(check) {
+    const file = $("file").files[0];
+    const code = $("code").value.trim();
+    if (!code) { $("out").textContent = "Type the upload code first."; return; }
+    if (!file) { $("out").textContent = "Pick the price file first."; return; }
+    try { localStorage.setItem("priceCode", code); } catch (e) {}
+    $("checkBtn").disabled = $("loadBtn").disabled = true;
+    $("out").textContent = check ? "Checking…" : "Loading… this takes up to a minute.";
+    try {
+      const text = await file.text();
+      JSON.parse(text); // catch a wrong file before sending
+      const q = new URLSearchParams({ name: file.name });
+      if (check) q.set("check", "1");
+      if ($("force").checked) q.set("force", "1");
+      const res = await fetch("/api/import-prices?" + q, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + code },
+        body: text,
+      });
+      const body = await res.text();
+      $("out").textContent = (res.ok ? (check ? "Check done. Nothing was saved.\n\n" : "Loaded.\n\n") : "Not loaded.\n\n") + body;
+    } catch (e) {
+      $("out").textContent = "Not loaded: " + (e && e.message ? e.message : e);
+    } finally {
+      $("checkBtn").disabled = $("loadBtn").disabled = false;
+    }
+  }
+  $("checkBtn").addEventListener("click", () => send(true));
+  $("loadBtn").addEventListener("click", () => send(false));
+</script>
+</body>
+</html>

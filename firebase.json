@@ -21,6 +21,13 @@
     "cleanUrls": true,
     "rewrites": [
       {
+        "source": "/api/import-prices",
+        "function": {
+          "functionId": "importPrices",
+          "region": "us-central1"
+        }
+      },
+      {
         "source": "/m/**",
         "function": {
           "functionId": "sharePage",

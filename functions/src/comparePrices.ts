@@ -3,7 +3,7 @@
  * stores, so they can pick where to buy each thing.
  *
  * Only real prices count here: each store's own price book, its price region's book
- * (stores/{id}.everydayFrom) and shoppers' receipts. A store with no price for an item just
+ * (stores/{id}.everydayFrom), shoppers' receipts, and this week's ad prices (deals/). A store with no price for an item just
  * shows no price; a Kroger price never stands in for another chain the way it does in plans.
  *
  * Amazon isn't priced: Amazon only allows showing its prices from its product API, which an
@@ -60,7 +60,8 @@ export async function compareListPrices(
         db,
         anthropic,
         items.map((it) => ({ item: it.text, quantityNote: it.note || "1", buyCount: 1, storeId: s.id })),
-        false
+        false,
+        true
       ).catch(() => ({ prices: items.map(() => null), inputTokens: 0, outputTokens: 0 }))
     )
   );
@@ -73,7 +74,7 @@ export async function compareListPrices(
       if (!p || p.source === "estimate") return;
       priced++;
       total += p.lineTotal;
-      out[i].prices.push({ ...p, storeId: s.id, onSale: p.unitPrice < p.regularUnitPrice });
+      out[i].prices.push({ ...p, storeId: s.id, onSale: p.unitPrice < p.regularUnitPrice || p.onAd === true });
     });
     return {
       storeId: s.id,

@@ -1,0 +1,45 @@
+name: Load weekly price file from Google Drive
+
+# The owner's bot overwrites grocery_deals_latest.json in the "Grocery Deals" Drive folder
+# every Wednesday at 7 AM Central. Load it Wednesday mid-morning, then check again later in case
+# the bot or GitHub ran late. A file that's already loaded is skipped, so extra runs cost nothing.
+# Setup: share the Drive folder (Viewer) with the Firebase service account, and turn on the
+# Google Drive API for the chuckwagon-ebbcc project. See functions/src/cli-price-drive.ts.
+on:
+  schedule:
+    - cron: "30 15 * * 3"   # Wednesday 9:30 AM Central
+    - cron: "30 21 * * 3"   # Wednesday 3:30 PM Central
+    - cron: "30 15 * * 4"   # Thursday 9:30 AM Central
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only show the deals, don't save them"
+        type: boolean
+        default: true
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Write Firebase credentials
+        run: echo "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/sa.json"
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Load
+        run: node lib/cli-price-drive.js
+        env:
+          HOME_ZIP: "77437"
+          DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '1' || '0' }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/sa.json
