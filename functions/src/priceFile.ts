@@ -1,9 +1,11 @@
 /**
  * Weekly store price files: a JSON dump of a few stores' weekly ads (H-E-B, Brookshire Brothers,
  * Lowe's Market so far) that the owner's own bot reads from the stores' websites each week.
- * The owner uploads each file at chuckwagon-ebbcc.web.app/prices (hosting/prices.html), which posts
- * it to the importPrices function (index.ts) with a private upload code; the bot can post it the
- * same way. The files are never committed: the repo is public and this is scraped data.
+ * Each Wednesday the bot overwrites grocery_deals_latest.json in a Google Drive folder shared with
+ * the Firebase service account, and a weekly GitHub Actions run loads it (cli-price-drive.ts,
+ * collect-price-file.yml). By hand, a file can be uploaded at chuckwagon-ebbcc.web.app/prices
+ * (hosting/prices.html -> importPrices in index.ts, with a private upload code).
+ * The files are never committed: the repo is public and this is scraped data.
  *
  * Better sources always win. The file only fills gaps:
  *   - Chains with a real API (Kroger, Walmart, Sam's Club) are skipped.
