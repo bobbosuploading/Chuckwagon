@@ -6,6 +6,17 @@ The build number lives in ios/project.yml (CURRENT_PROJECT_VERSION). Every time
 it goes up, add a new "Build N" section at the top of this list.
 
 ========================================
+Build 14 (0.1.0)
+========================================
+- Your on-hand list now keeps track of how long food has been there. Each item shows the day you added it. When something gets close to how long it usually keeps, a yellow "Use in 2 days" note shows up, and a red "Past typical date, check it" once it's past. The oldest food sorts to the top of each group.
+- The times come from the USDA's usual shelf lives for about 150 everyday foods, like bread, milk, chicken and spinach. They're a guide, not an expiration date, so give food a look before you eat it.
+- Tap an item to say where it's kept (pantry, fridge or freezer), change the day you added it, or set your own number of days. Moving bread to the freezer, for example, stretches it from about a week to about 3 months. Food we don't have a guide for just shows the day you added it until you set your own days.
+- "Cook from what I have" now puts food that's 2 days from its date in first, just like food with a flame. Normal plans still don't use your on-hand list.
+- New, optional reminder: Settings > Notifications > "Food to use soon". Pick a time and your phone tells you the day before something reaches its typical date, and on the day itself. Frozen food never sets it off.
+- Try it: add a loaf of bread and some spinach, tap one and set the added day back a week, and check the notes show up. Then build a plan with "Cook from what I have" on and see that the spinach goes into a meal.
+[Freshness: guide is on the phone (ShelfLife.swift), no backend cost. New onHand fields storage and keepDays, and createdAt can now be edited. Needs a firestore deploy BEFORE build 14 goes to testers, or saving an edited item fails. Reminders are local notifications, no functions change.]
+
+========================================
 Build 13 (0.1.0)
 ========================================
 - Links to the Chuckwagon website (like the Features page) now open in Safari. Before, they opened the app and left you on the store list.

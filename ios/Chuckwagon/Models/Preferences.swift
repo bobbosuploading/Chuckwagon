@@ -28,6 +28,9 @@ final class Preferences {
     var notifyNewDeals: Bool { didSet { defaults.set(notifyNewDeals, forKey: "notifyNewDeals") } }
     var planReminderDay: Int { didSet { defaults.set(planReminderDay, forKey: "planReminderDay") } }
     var planReminderHour: Int { didSet { defaults.set(planReminderHour, forKey: "planReminderHour") } }
+    /// "Use soon" reminder for on-hand food near its typical date: the hour, or -1 when off.
+    /// Scheduled on the phone (FreshnessReminders), so it isn't part of the backend's settings.
+    var freshnessReminderHour: Int { didSet { defaults.set(freshnessReminderHour, forKey: FreshnessReminders.hourKey) } }
 
     /// Sale alerts (opt-in): ready-made watch items (ids from SaleWatch.items), the shopper's
     /// own items, the make-it-yourself checks, and the smallest saving worth a notification.
@@ -128,6 +131,7 @@ final class Preferences {
         notifyNewDeals = defaults.bool(forKey: "notifyNewDeals")
         planReminderDay = defaults.object(forKey: "planReminderDay") as? Int ?? -1
         planReminderHour = defaults.object(forKey: "planReminderHour") as? Int ?? 17
+        freshnessReminderHour = defaults.object(forKey: FreshnessReminders.hourKey) as? Int ?? -1
         watchItems = defaults.stringArray(forKey: "watchItems") ?? []
         watchCustom = defaults.stringArray(forKey: "watchCustom") ?? []
         watchBacon = defaults.bool(forKey: "watchBacon")

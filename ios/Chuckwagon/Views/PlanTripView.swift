@@ -186,7 +186,7 @@ struct PlanTripView: View {
     private var onHandSorted: [HouseholdList.OnHandItem] {
         household.onHand.sorted { a, b in
             func rank(_ i: HouseholdList.OnHandItem) -> Int {
-                (i.useSoon ? 0 : 100) + (HouseholdList.onHandKinds.firstIndex(of: i.kind.isEmpty ? "Other" : i.kind) ?? 9)
+                (i.needsUsing ? 0 : 100) + (HouseholdList.onHandKinds.firstIndex(of: i.kind.isEmpty ? "Other" : i.kind) ?? 9)
             }
             return (rank(a), a.text.lowercased()) < (rank(b), b.text.lowercased())
         }
@@ -201,7 +201,7 @@ struct PlanTripView: View {
     /// What has to be cooked: checked on-hand items marked "use soon", and anything typed.
     private var useUpTexts: [String] {
         guard cookFromHave else { return [] }
-        let picked = includedOnHand.filter(\.useSoon).map(\.planText)
+        let picked = includedOnHand.filter(\.needsUsing).map(\.planText)
         let typed = typedUseUp.split(whereSeparator: { $0 == "," || $0 == "\n" })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
@@ -221,9 +221,14 @@ struct PlanTripView: View {
                         HStack {
                             Image(systemName: skipIds.contains(item.id) ? "circle" : "checkmark.circle.fill")
                                 .foregroundStyle(skipIds.contains(item.id) ? Theme.ink.opacity(0.35) : Theme.sage)
-                            Text(item.planText).foregroundStyle(Theme.ink)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.planText).foregroundStyle(Theme.ink)
+                                if let status = item.freshness(), let flag = status.flag, status.storage != .freezer {
+                                    FreshnessFlag(text: flag, level: status.level)
+                                }
+                            }
                             Spacer()
-                            if item.useSoon {
+                            if item.needsUsing {
                                 Image(systemName: "flame.fill").foregroundStyle(Theme.red).font(.caption)
                             }
                         }
