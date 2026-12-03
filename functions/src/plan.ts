@@ -930,19 +930,26 @@ export async function planMeals(
             .where("storeId", "==", dealSource.get(id)!)
             .where("category", "==", category)
             .orderBy("pctOff", "desc")
-            .limit(Math.ceil(limit! / storeIds.length))
+            // Extra room: priceless coupons from the weekly price file are skipped below.
+            .limit(Math.ceil(limit! / storeIds.length) * 4)
             .get()
-            .then((snap) => ({ id, snap }))
+            .then((snap) => ({ id, snap, keep: Math.ceil(limit! / storeIds.length) }))
         )
       )
     ),
     Promise.all(storeIds.map((id) => liveSharedDeals(db, id, storeChains.get(id) ?? "", today))),
   ]);
-  for (const { id, snap } of dealSnaps) {
+  for (const { id, snap, keep } of dealSnaps) {
+    let taken = 0;
     snap.forEach((doc) => {
+      if (taken >= keep) return;
       // Deals from shoppers' ad photos stay saved until the next scan clears them; skip ended ones.
       const validTo = doc.get("validTo") as string | undefined;
       if (validTo && validTo.slice(0, 10) < today) return;
+      // Hundreds of "Save $1" coupons from the weekly price file have no price to plan with,
+      // and with no % off they'd sort ahead of real sale prices. They stay in the deal list only.
+      if (doc.get("source") === "price-file" && doc.get("salePrice") == null) return;
+      taken++;
       const key = `d${deals.size + 1}`;
       deals.set(key, { ...(doc.data() as Deal), storeId: id });
       dealDocIds.set(key, doc.id);

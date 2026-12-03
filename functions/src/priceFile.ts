@@ -213,7 +213,9 @@ export function toDeals(s: FileStore, storeId: string, chain: string, today: str
     const deal: Deal = {
       storeId,
       chain,
-      productId: flippId(d.source_url) ?? fileProductId(d),
+      // Priceless coupons get a "z" id: deals with the same % off list in id order, so this keeps
+      // hundreds of "Save $1" coupons behind the ad's real prices in the app's deal list.
+      productId: flippId(d.source_url) ?? `${sale.price === null ? "z" : ""}${fileProductId(d)}`,
       name: d.item.replace(/\s+/g, " ").trim().slice(0, 140),
       brand: d.brand?.replace(/\s+/g, " ").trim() || null,
       size: d.size?.replace(/\s+/g, " ").trim().slice(0, 140) || null,
