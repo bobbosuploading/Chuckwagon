@@ -6,12 +6,16 @@
  * (stores/{id}.everydayFrom), shoppers' receipts, and this week's ad prices (deals/). A store with no price for an item just
  * shows no price; a Kroger price never stands in for another chain the way it does in plans.
  *
+ * Coupons: each item also lists matching digital coupons at the stores (coupons.ts), with the
+ * price after the coupon when it's a plain "Save $X". Totals stay at shelf prices.
+ *
  * Amazon isn't priced: Amazon only allows showing its prices from its product API, which an
  * Associates account gets after it has made sales. The app links each item to an Amazon search.
  */
 import type Anthropic from "@anthropic-ai/sdk";
 import type { Firestore } from "firebase-admin/firestore";
 import { ItemPrice, priceRegularItems } from "./priceItems";
+import { clipWhere, CouponMatch, loadCoupons, matchCoupons } from "./coupons";
 
 export const COMPARE_LIMITS = { maxStores: 5, maxItems: 40 };
 
@@ -38,8 +42,8 @@ export interface ComparedPrice extends ItemPrice {
 
 export interface CompareResult {
   stores: StoreSummary[];
-  /** Same order as the items sent. Each item's prices, cheapest first. */
-  items: { text: string; prices: ComparedPrice[] }[];
+  /** Same order as the items sent. Each item's prices, cheapest first, and coupons at the stores. */
+  items: { text: string; prices: ComparedPrice[]; coupons: (CouponMatch & { priceAfter: number | null })[] }[];
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -66,7 +70,16 @@ export async function compareListPrices(
     )
   );
 
-  const out: CompareResult["items"] = items.map((it) => ({ text: it.text, prices: [] }));
+  // This week's digital coupons at each store, matched to the list (one more small call per
+  // store that has coupons). A failure here just means no coupon notes.
+  const perStoreCoupons = await Promise.all(
+    stores.map(async (s) => {
+      const coupons = await loadCoupons(db, (s.get("dealsFrom") as string | undefined) ?? s.id);
+      return matchCoupons(anthropic, items.map((it) => it.text), coupons);
+    }).map((p) => p.catch(() => ({ matches: items.map(() => null), inputTokens: 0, outputTokens: 0 })))
+  );
+
+  const out: CompareResult["items"] = items.map((it) => ({ text: it.text, prices: [], coupons: [] }));
   const summaries: StoreSummary[] = stores.map((s, si) => {
     let priced = 0;
     let total = 0;
@@ -84,12 +97,22 @@ export async function compareListPrices(
       total: round2(total),
     };
   });
+  stores.forEach((s, si) => {
+    const chain = (s.get("chain") as string | undefined) ?? "";
+    perStoreCoupons[si].matches.forEach((c, i) => {
+      if (!c) return;
+      const price = perStore[si].prices[i];
+      const priceAfter =
+        c.savings !== null && price && price.source !== "estimate" ? round2(Math.max(0, price.lineTotal - c.savings)) : null;
+      out[i].coupons.push({ ...c, storeId: s.id, clip: clipWhere(chain), priceAfter });
+    });
+  });
   for (const it of out) it.prices.sort((a, b) => a.lineTotal - b.lineTotal);
 
   return {
     stores: summaries,
     items: out,
-    inputTokens: perStore.reduce((n, r) => n + r.inputTokens, 0),
-    outputTokens: perStore.reduce((n, r) => n + r.outputTokens, 0),
+    inputTokens: [...perStore, ...perStoreCoupons].reduce((n, r) => n + r.inputTokens, 0),
+    outputTokens: [...perStore, ...perStoreCoupons].reduce((n, r) => n + r.outputTokens, 0),
   };
 }

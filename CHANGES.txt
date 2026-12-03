@@ -15,6 +15,8 @@ Build 14 (0.1.0)
 - New, optional reminder: Settings > Notifications > "Food to use soon". Pick a time and your phone tells you the day before something reaches its typical date, and on the day itself. Frozen food never sets it off.
 - Try it: add a loaf of bread and some spinach, tap one and set the added day back a week, and check the notes show up. Then build a plan with "Cook from what I have" on and see that the spinach goes into a meal.
 - Compare prices now also uses this week's sale prices from store ads, so stores like H-E-B and Lowe's Market show a price for more items. Sale prices are marked "on sale".
+- Compare prices now finds digital coupons for the things on your list. Under an item you'll see, for example, "H-E-B coupon: Save $2.00 on CAFE Olé Coffee" and where to clip it (the H-E-B app or heb.com). When we know the item's price, it also shows the price after the coupon. Totals stay at shelf price, since coupons only count once you clip them.
+- Try it: put coffee, toothpaste and bacon on your list, compare at H-E-B, and check the coupon notes make sense for each item.
 [Weekly price file: loaded from Google Drive every Wednesday (collect-price-file.yml), or uploaded by hand at chuckwagon-ebbcc.web.app/prices (functions/src/priceFile.ts). Adds Brookshire Brothers (Eagle Lake) and fills gaps in H-E-B and Lowe's Market. Needs a functions+hosting deploy and the PRICE_IMPORT_TOKEN repo secret. Server-side, so it works on build 13 too.]
 [Freshness: guide is on the phone (ShelfLife.swift), no backend cost. New onHand fields storage and keepDays, and createdAt can now be edited. Needs a firestore deploy BEFORE build 14 goes to testers, or saving an edited item fails. Reminders are local notifications, no functions change.]
 
