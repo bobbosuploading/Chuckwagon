@@ -17,6 +17,7 @@ import { liveSharedDeals } from "./sharedDeals";
 import { MealStreamReader, PlanProgress } from "./planProgress";
 import { dislikedMealsFrom, dislikedMealsText } from "./dislikedMeals";
 import { type MealNote, mealNotesFrom, mealNotesText } from "./mealNotes";
+import { Amount, formatAmount, parseAmount, sumAmounts, totalAmount } from "./amounts";
 
 /** Everyday plans use Haiku (about half a cent each); premium plans use Opus (about 17 cents). */
 export const DEFAULT_MODEL = "claude-haiku-5-5";
@@ -685,6 +686,72 @@ export function mealsForLine(li: Pick<PricedListItem, "item" | "forMeals">, meal
   return meals.map((m) => m.name).filter((n) => uses.has(n));
 }
 
+/** The recipe amounts for one grocery line in one meal: the ingredients citing its deal, or named like it. */
+function mealAmounts(li: Pick<PricedListItem, "item" | "dealId">, meal: ModelPlan["meals"][number]): string[] {
+  const byDeal = li.dealId ? meal.ingredients.filter((ing) => ing.dealId === li.dealId) : [];
+  if (byDeal.length > 0) return byDeal.map((ing) => ing.amount);
+  const item = looseName(li.item);
+  const words = foodWords(li.item);
+  const head = words[words.length - 1];
+  return meal.ingredients
+    .filter((ing) => {
+      const name = looseName(ing.item);
+      if (name.length >= 3 && item.length >= 3 && (name.includes(item) || item.includes(name))) return true;
+      // "Large avocados" for "Avocado, diced": the food words have to end on the same food.
+      const w = foodWords(ing.item);
+      return !!head && w.length > 0 && w[w.length - 1] === head;
+    })
+    .map((ing) => ing.amount);
+}
+
+/**
+ * How much of a shared line the picked meals need, from their recipes. When every recipe amount
+ * can be added up, the note is the total for the picked meals ("3 avocados") and the share is
+ * their part of the total for every meal. Otherwise the share is by number of meals.
+ */
+export function keptQuantity(
+  li: Pick<PricedListItem, "item" | "dealId" | "quantityNote" | "buyCount">,
+  uses: string[],
+  kept: string[],
+  meals: ModelPlan["meals"]
+): { note: string; share: number; buyCount: number | null; fromRecipes: boolean } {
+  const byName = new Map(meals.map((m) => [m.name, m]));
+  const amountsFor = (names: string[]) => names.map((n) => (byName.get(n) ? mealAmounts(li, byName.get(n)!) : []));
+  const keptAmounts = amountsFor(kept);
+  const allAmounts = amountsFor(uses);
+  const parseAll = (lists: string[][]) => {
+    if (lists.some((l) => l.length === 0)) return null;
+    const parsed = lists.flat().map(parseAmount);
+    return parsed.every((a) => a) ? sumAmounts(parsed as Amount[]) : null;
+  };
+  const keptSum = parseAll(keptAmounts);
+  const allSum = parseAll(allAmounts);
+  let share = kept.length / uses.length;
+  if (keptSum && allSum && keptSum.kind === allSum.kind && allSum.value > 0) share = Math.min(1, keptSum.value / allSum.value);
+
+  // Show the picked meals' total only when it's in the same terms as the line ("3 avocados" for
+  // "4 avocados"); "1 cup diced" for a "1 bag" line would make the line harder to shop from.
+  const lineAmount = parseAmount(li.quantityNote);
+  if (keptSum && lineAmount && keptSum.kind === lineAmount.kind && (keptSum.kind !== "count" || !lineAmount.unit || !keptSum.unit || keptSum.unit === lineAmount.unit)) {
+    const note = formatAmount({ ...keptSum, unit: keptSum.unit || lineAmount.unit });
+    // When the line buys one of what it counts ("3 avocados", buy 3), buy what the meals need.
+    const buyCount = keptSum.kind === "count" && lineAmount.value === li.buyCount ? Math.max(1, Math.ceil(keptSum.value - 1e-9)) : null;
+    return { note, share, buyCount, fromRecipes: true };
+  }
+  return { note: li.quantityNote, share, buyCount: null, fromRecipes: false };
+}
+
+/**
+ * The line's own note cut down to match fewer packages: "3 avocados" at buy 3 -> "2 avocados" at
+ * buy 2, "2 bags" -> "1 bag". Kept as written when it can't be read or the count is the same.
+ */
+export function scaleNote(note: string, oldCount: number, newCount: number): string {
+  if (newCount === oldCount || oldCount <= 0) return note;
+  const a = parseAmount(note);
+  if (!a) return note;
+  return formatAmount({ ...a, value: (a.value * newCount) / oldCount });
+}
+
 /**
  * The grocery list for just the picked meals, from the list for every meal idea.
  * Lines no picked meal uses are dropped. Lines shared with a dropped meal are cut down
@@ -706,21 +773,20 @@ export function selectList(fullList: PricedListItem[], chosen: string[], meals: 
       out.push({ ...li, forMeals: kept });
       continue;
     }
-    const share = kept.length / uses.length;
-    const dropped = uses.filter((m) => !picked.has(m));
+    const q = keptQuantity(li, uses, kept, meals);
     let ratio: number;
     let pounds = li.pounds ?? null;
     let buyCount = li.buyCount;
-    let quantityNote = li.quantityNote;
+    let quantityNote = q.note;
     if (li.onSale && pounds) {
-      const lb = Math.max(0.5, Math.round(pounds * share * 2) / 2);
+      const lb = Math.max(0.5, Math.round(pounds * q.share * 2) / 2);
       ratio = lb / pounds;
       pounds = lb;
-      quantityNote = `about ${lb} lb`;
+      if (!q.fromRecipes) quantityNote = `about ${lb} lb`;
     } else {
-      buyCount = Math.max(1, Math.ceil(li.buyCount * share));
+      buyCount = q.buyCount ?? Math.max(1, Math.ceil(li.buyCount * q.share));
       ratio = li.buyCount > 0 ? buyCount / li.buyCount : 1;
-      if (buyCount !== li.buyCount) quantityNote = `${li.quantityNote}, minus what ${dropped.join(" and ")} needed`;
+      if (!q.fromRecipes) quantityNote = scaleNote(li.quantityNote, li.buyCount, buyCount);
     }
     out.push({
       ...li,
@@ -1002,6 +1068,7 @@ ${noTrip ? "(none: no store trip)" : lines}`;
     const homeLines = listed.filter((li) => !li.dealId && isAtHome(li.item, homeWords));
     for (const li of homeLines) listed.splice(listed.indexOf(li), 1);
     const missing = new Map<string, ModelPlan["groceryList"][number]>();
+    const missingAmounts = new Map<string, string[]>();
     // With no store trip there's nothing to add: anything the model still listed is shown as "you may need".
     for (const meal of noTrip ? [] : plan.meals) {
       for (const ing of meal.ingredients) {
@@ -1014,10 +1081,14 @@ ${noTrip ? "(none: no store trip)" : lines}`;
         if (!deal && (isListed || name === "water" || atHome.some((h) => name.includes(h)) || isAtHome(ing.item, homeWords))) continue;
         const existing = missing.get(key);
         if (existing) {
-          existing.quantityNote += ` + ${ing.amount}`;
+          // One total ("3 cups"), not "1 cup + 2 cups", when the amounts add up.
+          const amounts = [...(missingAmounts.get(key) ?? []), ing.amount];
+          missingAmounts.set(key, amounts);
+          existing.quantityNote = totalAmount(amounts) ?? amounts.join(" + ");
           if (!existing.forMeals.includes(meal.name)) existing.forMeals.push(meal.name);
           continue;
         }
+        missingAmounts.set(key, [ing.amount]);
         missing.set(key, {
           aisle: deal ? CATEGORY_AISLE[deal.category] ?? "Other" : "Other",
           item: deal ? deal.name : ing.item,
