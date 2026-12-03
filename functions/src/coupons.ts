@@ -63,7 +63,9 @@ export async function loadCoupons(db: Firestore, dealStoreId: string): Promise<S
     if (!COUPON.test(text)) continue;
     const validTo = String(d.validTo ?? "").slice(0, 10);
     if (validTo && validTo < today) continue;
-    out.push({ name: String(d.name), text: text.slice(0, 200), savings: couponSavings(text) });
+    // A priceless coupon from the price file carries its amount in savings ("$2 off").
+    const savings = d.salePrice == null && typeof d.savings === "number" ? (d.savings as number) : couponSavings(text);
+    out.push({ name: String(d.name), text: text.slice(0, 200), savings });
   }
   return out;
 }
