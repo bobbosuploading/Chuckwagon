@@ -44,7 +44,12 @@ final class HouseholdList {
         var addedBy: String
         var addedByName: String
         var barcode: String
+        /// When it was added (or the date the shopper set), the start of its freshness clock.
         var createdAt: Date?
+        /// "Pantry", "Fridge" or "Freezer" when the shopper picked one; "" to guess (ShelfLife).
+        var storage: String = ""
+        /// Days it keeps, when the shopper set their own; 0 to use the guide.
+        var keepDays: Int = 0
 
         /// "2 lb chicken thighs", what the planner reads.
         var planText: String { note.isEmpty ? text : "\(note) \(text)" }
@@ -160,6 +165,7 @@ final class HouseholdList {
                 guard let self, let snap else { return }
                 self.onHand = snap.documents.map { Self.onHandItem(from: $0) }
                     .sorted { $0.text.localizedCaseInsensitiveCompare($1.text) == .orderedAscending }
+                FreshnessReminders.reschedule(self.onHand)
             }
         }
     }
@@ -175,7 +181,9 @@ final class HouseholdList {
             addedBy: d["addedBy"] as? String ?? "",
             addedByName: d["addedByName"] as? String ?? "",
             barcode: d["barcode"] as? String ?? "",
-            createdAt: (d["createdAt"] as? Timestamp)?.dateValue()
+            createdAt: (d["createdAt"] as? Timestamp)?.dateValue(),
+            storage: d["storage"] as? String ?? "",
+            keepDays: (d["keepDays"] as? NSNumber)?.intValue ?? 0
         )
     }
 
@@ -431,7 +439,10 @@ final class HouseholdList {
         return added
     }
 
-    func editOnHand(_ item: OnHandItem, text: String, note: String, kind: String, useSoon: Bool) {
+    /// Changes an on-hand item. Leave `storage`, `keepDays` or `added` nil to keep them as they are.
+    /// `storage` "" goes back to guessing; `keepDays` 0 goes back to the guide.
+    func editOnHand(_ item: OnHandItem, text: String, note: String, kind: String, useSoon: Bool,
+                    storage: String? = nil, keepDays: Int? = nil, added: Date? = nil) {
         guard let householdId else { return }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -439,14 +450,26 @@ final class HouseholdList {
         var change: [String: Any] = ["text": String(text.prefix(120)), "useSoon": useSoon, "updatedAt": FieldValue.serverTimestamp()]
         change["note"] = note.isEmpty ? FieldValue.delete() : String(note.prefix(60))
         change["kind"] = Self.onHandKinds.contains(kind) ? kind : FieldValue.delete()
+        let storage = storage.map { ShelfLife.Storage(rawValue: $0) == nil ? "" : $0 }
+        if let storage { change["storage"] = storage.isEmpty ? FieldValue.delete() : storage }
+        let keepDays = keepDays.map { min(max($0, 0), Self.maxKeepDays) }
+        if let keepDays { change["keepDays"] = keepDays > 0 ? keepDays : FieldValue.delete() }
+        let added = added.map { min($0, Date()) }
+        if let added { change["createdAt"] = Timestamp(date: added) }
         if let i = onHand.firstIndex(where: { $0.id == item.id }) {
             onHand[i].text = text
             onHand[i].note = note
             onHand[i].kind = kind
             onHand[i].useSoon = useSoon
+            if let storage { onHand[i].storage = storage }
+            if let keepDays { onHand[i].keepDays = keepDays }
+            if let added { onHand[i].createdAt = added }
         }
         onHandRef(householdId).document(item.id).updateData(change)
     }
+
+    /// The most days a shopper can set for food to keep (two years, like rice).
+    static let maxKeepDays = 730
 
     func setUseSoon(_ item: OnHandItem, _ useSoon: Bool) {
         editOnHand(item, text: item.text, note: item.note, kind: item.kind, useSoon: useSoon)

@@ -4,6 +4,7 @@ import UIKit
 /// Settings > Notifications: opt-in deals alerts, a weekly meal planning reminder, and sale alerts.
 struct NotificationsSection: View {
     @Environment(Preferences.self) private var prefs
+    @Environment(HouseholdList.self) private var household
     @Environment(\.scenePhase) private var scenePhase
     @State private var blocked = false
     @State private var message: String?
@@ -33,6 +34,18 @@ struct NotificationsSection: View {
                     ForEach(Self.hours, id: \.hour) { Text($0.label).tag($0.hour) }
                 }
             }
+            Picker("Food to use soon", selection: Binding(
+                get: { prefs.freshnessReminderHour },
+                set: { hour in
+                    whenAllowed(hour >= 0) {
+                        prefs.freshnessReminderHour = hour
+                        FreshnessReminders.reschedule(household.onHand)
+                    }
+                }
+            )) {
+                Text("Off").tag(-1)
+                ForEach(Self.hours, id: \.hour) { Text($0.label).tag($0.hour) }
+            }
             NavigationLink {
                 SaleAlertsView()
             } label: {
@@ -59,7 +72,7 @@ struct NotificationsSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("At most one deals alert and one reminder a week. Sale alerts tell you when cuts you watch go on a big sale, or when it's cheaper to make your own bacon, ground beef or jerky. Deals and sale alerts are for your starred stores, or the three closest if you haven't starred any.")
+            Text("At most one deals alert and one reminder a week. Sale alerts tell you when cuts you watch go on a big sale, or when it's cheaper to make your own bacon, ground beef or jerky. Deals and sale alerts are for your starred stores, or the three closest if you haven't starred any. \"Food to use soon\" reminds you when something on your on-hand list is a day from its typical date.")
         }
         .task { blocked = await PushNotifications.isBlocked() }
         .onChange(of: scenePhase) { _, phase in
