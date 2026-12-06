@@ -4,6 +4,7 @@
  *
  *   priceBooks/{storeId}      written by a collector (Kroger API today). Replaced each run.
  *   receiptPrices/{storeId}   built from shoppers' scanned receipts. Merged, newest wins.
+ *   filePrices/{storeId}      staple shelf prices from the weekly price file (priceFile.ts).
  *                             Sale prices are kept out of `price` (see receiptSales.ts).
  *
  * Both docs hold an `items` array of PriceBookItem, kept small enough for one Firestore
@@ -23,7 +24,7 @@ export interface PriceBookItem {
   salePrice?: number | null;
   soldBy: "UNIT" | "WEIGHT";
   category: Category | null;
-  source: "kroger-api" | "receipt" | "heb-apify" | "sams-apify" | "weekly-ad";
+  source: "kroger-api" | "receipt" | "heb-apify" | "sams-apify" | "weekly-ad" | "price-file";
   /** ISO date the price was seen. */
   seenAt: string;
 }
@@ -117,13 +118,16 @@ export function shortlist(item: string, book: PriceBookItem[], limit = 8): Price
 
 /** Loads the collector book and the receipt book for a store (either may be missing). */
 export async function loadPriceBook(db: Firestore, storeId: string): Promise<PriceBookItem[]> {
-  const [book, receipts] = await Promise.all([
+  const [book, receipts, file] = await Promise.all([
     db.doc(`priceBooks/${storeId}`).get(),
     db.doc(`receiptPrices/${storeId}`).get(),
+    // Staple shelf prices from the weekly price file (priceFile.ts).
+    db.doc(`filePrices/${storeId}`).get(),
   ]);
   return [
     // A sale on an old receipt is long over, so receipt items never carry a promo.
     ...(((receipts.get("items") as PriceBookItem[] | undefined) ?? []).map((p) => ({ ...p, promo: null }))),
     ...(((book.get("items") as PriceBookItem[] | undefined) ?? [])),
+    ...(((file.get("items") as PriceBookItem[] | undefined) ?? [])),
   ];
 }

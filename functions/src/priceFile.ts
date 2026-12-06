@@ -25,7 +25,7 @@ import type { Category } from "./config";
 import type { Deal } from "./collectKroger";
 import { categorize } from "./collectHeb";
 import { adCategory } from "./collectFlippAds";
-import { words } from "./priceBook";
+import { words, type PriceBookItem } from "./priceBook";
 import { withStockUp } from "./stockUp";
 import { clipWhere } from "./coupons";
 
@@ -51,6 +51,25 @@ export interface FileDeal {
   source_url?: string | null;
   /** True when the price needs a digital coupon clipped in the store's app. */
   digital_coupon?: boolean | null;
+  /** The ad's Flipp item id, when the bot read it from Flipp (Dollar General, ALDI). */
+  flipp_item_id?: number | string | null;
+  /** When the deal starts (ALDI lists next week's ad early). */
+  valid_from?: string | null;
+  /** Ad wording when there's no plain price: text, or Flipp's parts ({ pre_price, price_text, sale_story }). */
+  ad_text?: string | Record<string, unknown> | null;
+}
+
+/** A store's everyday shelf price for one of the file's tracked staples (milk, eggs, ...). */
+export interface FileStaple {
+  staple_key?: string | null;
+  item?: string | null;
+  category?: string | null;
+  matched_product_name?: string | null;
+  size?: string | null;
+  regular_price?: string | null;
+  current_sale_price?: string | null;
+  unit_price?: string | null;
+  retrieved_at?: string | null;
 }
 
 /** One of a store's digital coupons (H-E-B's full coupon list), separate from the ad's deals. */
@@ -81,6 +100,26 @@ export interface FileStore {
   lng?: number;
   deals: FileDeal[];
   digital_coupons?: FileCoupon[];
+  staple_prices?: FileStaple[];
+}
+
+/** The separate H-E-B coupon file (heb_digital_coupons_latest.json). */
+export interface CouponFile {
+  store: string;
+  retrieved_at?: string;
+  digital_coupons: FileCoupon[];
+}
+
+/** Puts a separate coupon file's coupons on the matching store in the main file. */
+export function attachCoupons(file: PriceFile, coupons: CouponFile): number {
+  if (!coupons || typeof coupons.store !== "string" || !Array.isArray(coupons.digital_coupons)) {
+    throw new Error('Not a coupon file: needs "store" and a "digital_coupons" list');
+  }
+  if (coupons.digital_coupons.length > MAX_COUPONS_PER_STORE) throw new Error(`Too many coupons (${coupons.digital_coupons.length})`);
+  const store = file.stores.find((s) => chainKey(chainName(s.name)) === chainKey(chainName(coupons.store)));
+  if (!store) return 0;
+  store.digital_coupons = coupons.digital_coupons;
+  return coupons.digital_coupons.length;
 }
 
 export interface PriceFile {
@@ -101,6 +140,8 @@ export function checkPriceFile(data: unknown): PriceFile {
     if (!Array.isArray(s.deals)) throw new Error(`${s.name}: no "deals" list`);
     if (s.deals.length > MAX_DEALS_PER_STORE) throw new Error(`${s.name}: too many deals (${s.deals.length})`);
     if (s.digital_coupons !== undefined && !Array.isArray(s.digital_coupons)) throw new Error(`${s.name}: "digital_coupons" isn't a list`);
+    if (s.staple_prices !== undefined && !Array.isArray(s.staple_prices)) throw new Error(`${s.name}: "staple_prices" isn't a list`);
+    if ((s.staple_prices?.length ?? 0) > 500) throw new Error(`${s.name}: too many staple prices`);
     if ((s.digital_coupons?.length ?? 0) > MAX_COUPONS_PER_STORE) throw new Error(`${s.name}: too many coupons (${s.digital_coupons!.length})`);
   }
   return f;
@@ -181,7 +222,11 @@ function promoText(d: FileDeal, sale: ParsedPrice, clip: string): string | null 
   const parts: string[] = [];
   if (sale.multi) parts.push(sale.multi);
   if (sale.price === null && d.sale_price) parts.push(d.sale_price);
-  for (const c of (d.limits_or_conditions ?? "").split(/;\s*/)) {
+  const adText = typeof d.ad_text === "string" ? d.ad_text
+    : d.ad_text && typeof d.ad_text === "object" ? Object.values(d.ad_text).filter((v) => typeof v === "string" && v.trim() && v.trim() !== "*").join(" ")
+    : "";
+  if (sale.price === null && !d.sale_price && adText && !parts.length) parts.push(adText);
+  for (const c of String(d.limits_or_conditions ?? "").split(/;\s*/)) {
     const s = c.replace(/\s+/g, " ").trim();
     if (s && !BOT_NOTES.test(s)) parts.push(s.replace(/[.)]$/, ""));
   }
@@ -193,6 +238,47 @@ function promoText(d: FileDeal, sale: ParsedPrice, clip: string): string | null 
 
 /** Things in H-E-B's coupon list that the ad word lists don't know aren't food. */
 const COUPON_NON_FOOD = /ninja|air fryer|blender|kitchen system|appliance|playset|\btoys?\b|storage set|containers?\b|rubbermaid|ziploc|cat treats|dog treats|cat |dog |pet |litter|diaper|wipes|lubricant|first response|pregnancy|vitamin|supplement|medicine|allergy|pain relie|razor|cosmetic|makeup|nail|fabric|laundry|bleach|cleaning|paper towel|bath tissue|toilet paper|candle|battery|batteries/i;
+
+/** The file's staple aisles in our categories. */
+function stapleCategory(text: string | null | undefined): Category {
+  const t = (text ?? "").toLowerCase();
+  if (/dairy|egg/.test(t)) return "dairy";
+  if (/meat/.test(t)) return "meat";
+  if (/produce/.test(t)) return "produce";
+  if (/bakery|bread/.test(t)) return "bakery";
+  if (/frozen/.test(t)) return "frozen";
+  if (/household|personal|cleaning|paper/.test(t)) return "household";
+  return "pantry";
+}
+
+/**
+ * A store's staple shelf prices as price book items (filePrices/{storeId}, read by
+ * loadPriceBook in priceBook.ts). They price meal plan items that aren't on sale and
+ * Compare prices, so stores with no other price book (ALDI, Dollar General, Brookshire)
+ * get real prices instead of Kroger estimates.
+ */
+export function stapleItems(s: FileStore, today: string): PriceBookItem[] {
+  const out: PriceBookItem[] = [];
+  for (const st of s.staple_prices ?? []) {
+    const name = (st.matched_product_name || "").replace(/\s*\([^)]*\)\s*$/, "").replace(/\s+/g, " ").trim();
+    const regular = sane(parsePrice(st.regular_price));
+    if (!name || regular.price === null) continue;
+    const sale = sane(parsePrice(st.current_sale_price));
+    const unit = parsePrice(st.unit_price);
+    const perLb = regular.perLb || (unit.perLb && unit.price === regular.price);
+    out.push({
+      name: name.slice(0, 140),
+      size: st.size?.trim().slice(0, 60) || null,
+      price: regular.price,
+      promo: sale.price !== null && sale.price < regular.price ? sale.price : null,
+      soldBy: perLb ? "WEIGHT" : "UNIT",
+      category: stapleCategory(st.category),
+      source: PRICE_FILE,
+      seenAt: (st.retrieved_at || today).slice(0, 10),
+    });
+  }
+  return out;
+}
 
 /** "$2 off" -> 2. Coupons that need more than one item ("$1 off 2") or are a percent give null. */
 export function amountOff(text: string | null | undefined, minQuantity?: string | null): number | null {
@@ -255,6 +341,10 @@ function dealCategory(d: FileDeal): Category {
   const direct: Record<string, Category> = {
     produce: "produce", dairy: "dairy", frozen: "frozen", bakery: "bakery", meat: "meat", seafood: "seafood",
   };
+  // Aisles in the file that are never food (Dollar General's "Toys & Games", "Automotive", ...).
+  if (/household|cleaning|personal|beauty|merchandise|toys?|games|seasonal|holiday|health|medicine|pet|electronics|phones|automotive|kitchen & home/.test(fromFile)) {
+    return "household";
+  }
   const guess = direct[fromFile] ?? categorize(text);
   return adCategory(text, guess);
 }
@@ -283,6 +373,8 @@ export function toDeals(s: FileStore, storeId: string, chain: string, today: str
     if (typeof d?.item !== "string" || !d.item.trim()) continue;
     const validTo = (d.valid_through || s.ad_valid_to || "").slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(validTo) && validTo < today) continue;
+    // Next week's ad items (ALDI posts them early) wait for their week.
+    if (d.valid_from && d.valid_from.slice(0, 10) > today) continue;
     const sale = sane(parsePrice(d.sale_price));
     const unit = sane(parsePrice(d.unit_price));
     const regular = sane(parsePrice(d.regular_price));
@@ -296,7 +388,7 @@ export function toDeals(s: FileStore, storeId: string, chain: string, today: str
       chain,
       // Priceless coupons get a "z" id: deals with the same % off list in id order, so this keeps
       // hundreds of "Save $1" coupons behind the ad's real prices in the app's deal list.
-      productId: flippId(d.source_url) ?? `${sale.price === null ? "z" : ""}${fileProductId(d)}`,
+      productId: (d.flipp_item_id ? `flipp-${String(d.flipp_item_id).replace(/\D/g, "")}` : null) ?? flippId(d.source_url) ?? `${sale.price === null ? "z" : ""}${fileProductId(d)}`,
       name: d.item.replace(/\s+/g, " ").trim().slice(0, 140),
       brand: d.brand?.replace(/\s+/g, " ").trim() || null,
       size: d.size?.replace(/\s+/g, " ").trim().slice(0, 140) || null,
@@ -370,6 +462,8 @@ export interface StoreResult {
   /** Already in the store from a better source. */
   alreadyThere: number;
   removed: number;
+  /** Staple shelf prices saved. */
+  staples?: number;
   sample: Deal[];
 }
 
@@ -379,7 +473,9 @@ export interface StoreResult {
  * read, to show what would load. With db null too, nothing is read, and every store is shown as
  * if nothing else covered it.
  */
-export async function importPriceFile(db: Firestore | null, file: PriceFile, homeZip: string, fileName: string, write = true) {
+export async function importPriceFile(
+  db: Firestore | null, file: PriceFile, homeZip: string, fileName: string, write = true, couponsAt: string | null = null
+) {
   const now = Timestamp.now();
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
   const results: StoreResult[] = [];
@@ -404,7 +500,9 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
 
     // An existing store of this chain here or in the home area (following dealsFrom to the store
     // that holds the deals). Otherwise the file's store becomes a new store.
-    let target = `${key}-${zip}`;
+    // A new store is saved for the home area (aldi-77437), since that's who it's for, with a note
+    // saying where its prices come from when it's in another town (ALDI Rosenberg for El Campo).
+    let target = `${key}-${homeZip}`;
     let existing = false;
     if (db) {
       for (const id of [...new Set([`${key}-${zip}`, `${key}-${homeZip}`])]) {
@@ -417,7 +515,8 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
     }
 
     let deals = [...toDeals(s, target, chain, today, now), ...couponDeals(s, target, chain, today, now)];
-    const result: StoreResult = { ...base, storeId: target, mode: existing ? "fill" : "own" };
+    const staples = stapleItems(s, today);
+    const result: StoreResult = { ...base, storeId: target, mode: existing ? "fill" : "own", staples: staples.length };
 
     if (db) {
       // Items the store already has from a better source stay as they are.
@@ -444,22 +543,30 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
             ? { lat: s.lat, lng: s.lng }
             : ((await db.doc(`stores/${target}`).get()).get("geo") as { lat: number; lng: number } | undefined) ??
               (s.address ? await geocode(s.address) : null);
+        const away = zip !== homeZip && !target.endsWith(`-${zip}`);
         writer.set(db.doc(`stores/${target}`), {
           chain,
           name: chain,
           address: addr,
-          zip,
+          zip: away ? homeZip : zip,
           // Shown to shoppers in these ZIPs when there's no map position to measure from.
           areaZips: [...new Set([zip, homeZip])],
-          ...(geo ? { geo } : {}),
+          // A store in another town has no map position here, so the app lists it by ZIP
+          // instead of hiding it past the shopper's radius.
+          ...(geo && !away ? { geo } : {}),
           ...(s.store_id ? { storeNumber: String(s.store_id).slice(0, 20) } : {}),
           ...(s.phone ? { phone: String(s.phone).slice(0, 30) } : {}),
           source: PRICE_FILE,
           dealsFrom: FieldValue.delete(),
           everydayFrom: FieldValue.delete(),
-          pricesNote: FieldValue.delete(),
+          pricesNote: away ? `Prices from ${chain}, ${s.location ?? addr.city}` : FieldValue.delete(),
+          ...(away ? { geo: FieldValue.delete() } : {}),
           updatedAt: now,
         }, { merge: true });
+      }
+      // Staple shelf prices replace last week's; a store with none this week keeps its old ones.
+      if (staples.length) {
+        writer.set(db.doc(`filePrices/${target}`), { storeId: target, chain, items: staples, updatedAt: now.toDate().toISOString() });
       }
       for (const d of deals) writer.set(db.doc(`deals/${target}_${d.productId}`), d);
       await writer.flush();
@@ -481,15 +588,17 @@ export async function importPriceFile(db: Firestore | null, file: PriceFile, hom
       at: now,
       stores: results.map(({ sample: _s, ...r }) => r),
     });
-    await db.doc("collectors/price-file").set({ file: fileName, generatedAt: file.generated_at, at: now });
+    await db.doc("collectors/price-file").set({ file: fileName, generatedAt: file.generated_at, couponsAt, at: now });
   }
   return results;
 }
 
 /** The newest file already loaded, so an older file isn't loaded over it by mistake. */
-export async function lastImported(db: Firestore): Promise<{ file: string; generatedAt: string } | null> {
+export async function lastImported(db: Firestore): Promise<{ file: string; generatedAt: string; couponsAt: string | null } | null> {
   const doc = await db.doc("collectors/price-file").get();
-  return doc.exists ? { file: String(doc.get("file")), generatedAt: String(doc.get("generatedAt")) } : null;
+  return doc.exists
+    ? { file: String(doc.get("file")), generatedAt: String(doc.get("generatedAt")), couponsAt: (doc.get("couponsAt") as string | null) ?? null }
+    : null;
 }
 
 /** Plain-text report of an import, for the upload page and the command line. */
@@ -502,7 +611,7 @@ export function summarize(results: StoreResult[], fileName: string, generatedAt:
     }
     const how = r.mode === "fill" ? "fills gaps in a store we already load" : "its own store";
     out.push(`## ${r.name} -> stores/${r.storeId} (${how})`);
-    out.push(`   ${r.inFile} in file, ${r.added} ${dryRun ? "to save" : "saved"}, ${r.alreadyThere} already there from a better source, ${r.removed} old file deals removed`);
+    out.push(`   ${r.inFile} in file, ${r.added} ${dryRun ? "to save" : "saved"}, ${r.alreadyThere} already there from a better source, ${r.removed} old file deals removed, ${r.staples ?? 0} staple shelf prices`);
     for (const d of r.sample.slice(0, maxItems)) {
       const price = d.salePrice !== null ? `$${d.salePrice.toFixed(2)}${d.soldBy === "WEIGHT" ? "/lb" : ""}` : "promo";
       out.push(`    ${d.category.padEnd(9)} ${price.padEnd(9)} ${d.name}${d.promo ? `  [${d.promo.slice(0, 70)}]` : ""}`);
